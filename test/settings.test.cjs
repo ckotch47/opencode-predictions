@@ -73,7 +73,14 @@ const gui = {
   SettingsPage: { kind: "settings-page" },
   Command: { kind: "command" },
 }
-const effect = { Schema: { String: { kind: "string" }, Boolean: { kind: "boolean" }, Struct: (fields) => ({ kind: "struct", fields }) } }
+const effect = {
+  Schema: {
+    String: { kind: "string" },
+    Boolean: { kind: "boolean" },
+    Struct: (fields) => ({ kind: "struct", fields }),
+    Array: (item) => ({ kind: "array", item }),
+  },
+}
 const solid = {
   createSignal: (value) => {
     let current = value
@@ -146,10 +153,16 @@ const store = {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 ;(async () => {
-  const page = plugin.__test.renderSettings(ctx, store)
+  const page = plugin.__test.renderSettings(ctx, store, () => ({
+    setup: "started",
+    serverIDs: ["sidecar"],
+    streams: { sidecar: { state: "receiving events", eventCount: 1 } },
+    lastEvent: { type: "session.idle" },
+    lastDecision: { state: "accepted" },
+  }))
   assert.strictEqual(page.kind, "layout")
   const rows = page.props.children.props.children
-  assert.strictEqual(rows.length, 3)
+  assert.strictEqual(rows.length, 4)
 
   const toggle = rows[0].props.children
   assert.strictEqual(toggle.kind, "switch")
@@ -160,6 +173,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
   const providerRoot = rows[1].props.children
   const modelRoot = rows[2].props.children
+  assert.ok(textOf(rows[3].props.children).includes("receiving events"), "the diagnostics row must show live state")
   const providerTrigger = providerRoot.children[0]
   const modelTrigger = modelRoot.children[0]
 

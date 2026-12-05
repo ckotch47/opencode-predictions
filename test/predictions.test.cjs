@@ -3,17 +3,73 @@ const Module = require("node:module")
 
 const gui = {
   Plugin: { define: (definition) => definition },
+  Ipc: { define: (definition) => definition },
   ComposerPill: { kind: "composer-pill" },
+  Panel: { kind: "panel" },
+  MenuItem: { kind: "menu-item" },
   SettingsPage: { kind: "settings-page" },
   Command: { kind: "command" },
 }
-const effect = { Schema: { String: { kind: "string" }, Boolean: { kind: "boolean" }, Struct: (fields) => ({ kind: "struct", fields }) } }
+let activeEffect
+const runEffect = (fn) => {
+  const run = () => {
+    const previous = activeEffect
+    activeEffect = run
+    try {
+      fn()
+    } finally {
+      activeEffect = previous
+    }
+  }
+  run()
+  return run
+}
+const effect = {
+  Schema: {
+    String: { kind: "string" },
+    Boolean: { kind: "boolean" },
+    Struct: (fields) => ({ kind: "struct", fields }),
+    Array: (item) => ({ kind: "array", item }),
+  },
+}
+class TestNode {
+  constructor(tagName) {
+    this.tagName = tagName
+    this.children = []
+    this.attrs = {}
+    this.listeners = {}
+    this.style = { cssText: "" }
+  }
+  append(node) {
+    this.children.push(node)
+  }
+  replaceChildren(...nodes) {
+    this.children = nodes
+  }
+  addEventListener(type, handler) {
+    this.listeners[type] = handler
+  }
+  setAttribute(name, value) {
+    this.attrs[name] = value
+  }
+}
+global.document = { createElement: (tagName) => new TestNode(tagName) }
 const solid = {
   createSignal: (value) => {
     let current = value
-    return [() => current, (next) => (current = typeof next === "function" ? next(current) : next)]
+    const subscribers = new Set()
+    return [
+      () => {
+        if (activeEffect) subscribers.add(activeEffect)
+        return current
+      },
+      (next) => {
+        current = typeof next === "function" ? next(current) : next
+        for (const subscriber of [...subscribers]) subscriber()
+      },
+    ]
   },
-  createEffect: (fn) => fn(),
+  createEffect: runEffect,
   onCleanup: () => {},
 }
 const loads = Module._load
@@ -25,7 +81,25 @@ Module._load = function (request, parent, isMain) {
 }
 
 const plugin = require("../gui-experimental.cjs")
-const { buildPrompt, parseSuggestion, chooseModel, createEngine } = plugin.__test
+const {
+  buildPrompt,
+  parseSuggestion,
+  chooseModel,
+  eventStreamOf,
+  normalizeEvent,
+  historyFor,
+  createDiskHistoryStore,
+  historyPayload,
+  historyIdentity,
+  safeErrorCode,
+  saveHistory,
+  clearHistory,
+  createHistoryStoreFor,
+  createInternalEventBus,
+  registerHistoryPersistence,
+  renderHistoryPanel,
+  createEngine,
+} = plugin.__test
 
 assert.strictEqual(parseSuggestion('  "Сделай diff"\n'), "Сделай diff")
 assert.strictEqual(parseSuggestion("null"), "")
@@ -58,12 +132,112 @@ assert.deepStrictEqual(chooseModel("", { model: { providerID: "x", id: "y", vari
   id: "y",
 })
 assert.strictEqual(chooseModel("", {}), undefined)
+assert.strictEqual(safeErrorCode(Object.assign(new Error("sensitive provider response"), { code: "ETIMEDOUT" })), "ETIMEDOUT")
+assert.strictEqual(safeErrorCode(new Error("sensitive provider response")), "unknown")
+const asyncEvents = {
+  async *[Symbol.asyncIterator]() {
+    yield { type: "session.idle" }
+  },
+}
+assert.strictEqual(eventStreamOf({ stream: asyncEvents }), asyncEvents, "SDK SSE result streams must be unwrapped")
+assert.strictEqual(eventStreamOf(asyncEvents), asyncEvents, "direct async iterables must remain supported")
+assert.throws(() => eventStreamOf({}), /async event stream/, "invalid event stream results must fail visibly")
+assert.deepStrictEqual(
+  normalizeEvent({ event: "message", data: JSON.stringify({ type: "session.idle", properties: { sessionID: "ses" } }) }),
+  { type: "session.idle", properties: { sessionID: "ses" } },
+  "SSE message envelopes must be normalized",
+)
+const makeHistoryStore = () => ({
+  value: { items: [] },
+  update(mutate) {
+    const draft = { items: [...this.value.items] }
+    mutate(draft)
+    this.value = draft
+  },
+})
+const durableHistory = makeHistoryStore()
+const isolatedHistory = makeHistoryStore()
+for (let index = 0; index < 23; index += 1) {
+  saveHistory(durableHistory, {
+    text: `suggestion-${index}`,
+    messageID: `message-${index}`,
+    createdAt: `time-${index}`,
+  })
+}
+assert.strictEqual(historyFor(durableHistory).length, 20, "history is capped at 20 per session")
+assert.strictEqual(historyFor(durableHistory)[0].text, "suggestion-3", "history keeps the newest 20")
+assert.deepStrictEqual(historyFor(isolatedHistory), [], "separate session stores remain isolated")
+assert.strictEqual(saveHistory({ value: { items: [] }, update() { throw new Error("storage unavailable") } }, {
+  text: "not logged",
+  messageID: "failure",
+  createdAt: "time",
+}).status, "failed", "write exceptions are reported as failed saves")
+const storeLookups = []
+const cachedHistoryStoreFor = createHistoryStoreFor({
+  storage: {
+    store(name, options) {
+      const store = makeHistoryStore()
+      storeLookups.push({ name, options, store })
+      return store
+    },
+  },
+})
+const sessionRef = { key: "sidecar\nses", id: "ses" }
+assert.strictEqual(cachedHistoryStoreFor(sessionRef), cachedHistoryStoreFor({ ...sessionRef }), "the same session key reuses its store handle")
+assert.strictEqual(cachedHistoryStoreFor({ key: "sidecar\nother", id: "other" }) === cachedHistoryStoreFor(sessionRef), false)
+assert.strictEqual(storeLookups.length, 2, "one store handle is created per session key")
+assert.deepStrictEqual(storeLookups[0].options.scope, { session: sessionRef })
+cachedHistoryStoreFor.clear()
+const panelInserted = []
+const panelEvents = createInternalEventBus()
+const panel = renderHistoryPanel(
+  { t: (key) => key },
+  () => durableHistory,
+  (key) => assert.strictEqual(key, "sidecar\nses"),
+  panelEvents,
+  {
+    session: { key: "sidecar\nses" },
+    screen: { composer: { insert: (text) => panelInserted.push(text), focus: () => panelInserted.push("focus") } },
+  },
+)
+assert.strictEqual(panel.children.length, 21, "the panel shows a header and all 20 saved suggestions")
+assert.ok(panel.children[1].children[0].textContent === "suggestion-22", "the newest suggestion appears first")
+panel.children[1].children[1].listeners.click()
+assert.deepStrictEqual(panelInserted, ["suggestion-22 ", "focus"], "the panel can insert a full saved suggestion")
+saveHistory(durableHistory, { text: "new event suggestion", messageID: "new-event", createdAt: "later" })
+panelEvents.emit("suggestion.history.updated", { sessionKey: "sidecar\nses", status: "stored", count: 20 })
+assert.strictEqual(panel.children[1].textContent, "panel.saved", "an internal history event refreshes the panel status")
+assert.strictEqual(panel.children[2].children[0].textContent, "new event suggestion", "an internal history event refreshes the list")
+panel.children[0].children[1].listeners.click()
+assert.deepStrictEqual(historyFor(durableHistory), [], "clear history removes the current session's suggestions")
+const failedEvents = createInternalEventBus()
+let failedOutcome
+let failedReport
+registerHistoryPersistence(
+  failedEvents,
+  () => ({ value: { items: [] }, update() { throw new Error("storage unavailable") } }),
+  (value) => {
+    failedReport = value
+  },
+  () => {},
+)
+failedEvents.on("suggestion.history.updated", (value) => {
+  failedOutcome = value
+})
+failedEvents.emit("suggestion.created", {
+  session: { key: "sidecar\nfailed", id: "failed" },
+  suggestion: { text: "must not be logged", messageID: "failed-message", createdAt: "time" },
+})
+assert.strictEqual(failedOutcome.status, "failed", "write failures are published to the history panel")
+assert.strictEqual(failedReport.state, "history save failed", "write failures are visible in diagnostics")
 
 ;(async () => {
   let generateCalls = 0
   const inserted = []
+  const logged = []
   let focused = 0
   const session = { id: "ses", key: "sidecar\nses" }
+  let assistantID = "msg-2"
   const screen = {
     composer: {
       text: () => "",
@@ -80,7 +254,7 @@ assert.strictEqual(chooseModel("", {}), undefined)
     message: {
       list: async () => ({
         data: [
-          { type: "assistant", id: "msg-2", content: [{ type: "text", text: "Готово." }, { type: "tool", name: "edit" }] },
+          { type: "assistant", id: assistantID, content: [{ type: "text", text: "Готово." }, { type: "tool", name: "edit" }] },
           { type: "user", id: "msg-1", text: "Сделай правку." },
         ],
       }),
@@ -95,18 +269,28 @@ assert.strictEqual(chooseModel("", {}), undefined)
     },
   }
   const store = { value: { enabled: true, model: "" }, set(next) { store.value = next } }
+  const generatedHistory = makeHistoryStore()
   const ctx = {
     t: (key) => key,
+    log: { write: (...args) => logged.push(args) },
     stores: { settings: store },
     sessions: { current: () => session },
     screen: { current: () => screen },
   }
-  const engine = createEngine(ctx, store)
+  const historyUpdates = []
+  const events = createInternalEventBus()
+  events.on("suggestion.history.updated", (outcome) => historyUpdates.push(outcome))
+  registerHistoryPersistence(events, () => generatedHistory, () => {}, (...args) => logged.push(args))
+  const engineReports = []
+  const engine = createEngine(ctx, store, (value) => engineReports.push(value), { historyStoreFor: () => generatedHistory, events })
   const server = { id: "sidecar", client }
 
-  engine.onEvent(server, { type: "session.idle", data: { sessionID: "ses" } })
+  engine.onEvent(server, { type: "session.idle", properties: { sessionID: "ses" } })
   await new Promise((resolve) => setTimeout(resolve, 40))
   assert.strictEqual(generateCalls, 1, "the suggestion is generated once")
+  assert.strictEqual(historyFor(generatedHistory).length, 1, "generated suggestions are persisted")
+  assert.strictEqual(historyUpdates[0].status, "stored", "generated suggestions publish a successful history update")
+  assert.ok(!JSON.stringify(logged).includes("Добавь тест"), "history diagnostics must not log suggestion text")
 
   const view = engine.show({ session, screen })
   assert.ok(view, "the pill must be shown")
@@ -122,6 +306,145 @@ assert.strictEqual(chooseModel("", {}), undefined)
 
   store.set({ enabled: false, model: "" })
   assert.strictEqual(engine.show({ session, screen }), undefined, "disabled predictions must hide the pill")
+
+  assistantID = "msg-3"
+  let retryCalls = 0
+  client.experimental.generate.text = async () => {
+    retryCalls += 1
+    if (retryCalls === 1) throw new Error("sensitive provider response containing request details")
+    return { text: "Повтори проверку" }
+  }
+  store.set({ enabled: true, model: "" })
+  engine.onEvent(server, { type: "session.status", properties: { sessionID: "ses", status: { type: "busy" } } })
+  engine.onEvent(server, { type: "session.idle", properties: { sessionID: "ses" } })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.strictEqual(retryCalls, 1, "the first generation attempt should fail")
+  assert.ok(logged.some((entry) => entry[0] === "warn" && entry[1].includes("generation failed") && entry[2].errorCode === "unknown"), "generation failures are logged without raw error text")
+  assert.ok(!JSON.stringify(logged).includes("sensitive provider response"), "provider exception text is not logged")
+  assert.ok(!JSON.stringify(engineReports).includes("sensitive provider response"), "provider exception text is not exposed in diagnostics")
+
+  engine.onEvent(server, { type: "session.idle", properties: { sessionID: "ses" } })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.strictEqual(retryCalls, 2, "a failed generation must be retried for the same assistant message")
+  assert.strictEqual(engine.show({ session, screen }).label, "Повтори проверку")
+  engine.onEvent(server, { type: "session.execution.started", properties: { sessionID: "ses" } })
+  assert.strictEqual(engine.show({ session, screen }), undefined, "a new execution must hide the stale suggestion")
+
+  let idleDiagnostic
+  const eventOnlyEngine = createEngine(ctx, store, (value) => {
+    idleDiagnostic = value
+  }, { diagnosticsOnly: true })
+  const callsBeforeEventOnly = retryCalls
+  eventOnlyEngine.onEvent(server, { type: "session.execution.succeeded", properties: { sessionID: "ses" } })
+  assert.strictEqual(retryCalls, callsBeforeEventOnly, "event-only mode must not call the model")
+  assert.strictEqual(idleDiagnostic.state, "idle captured")
+  assert.strictEqual(idleDiagnostic.eventType, "session.execution.succeeded")
+  const testPill = eventOnlyEngine.show({ session, screen })
+  assert.strictEqual(testPill.label, "diagnostics.pill")
+  testPill.run()
+  assert.deepStrictEqual(inserted, ["Добавь тест "], "dismissing the diagnostic pill must not alter the composer")
+  assert.strictEqual(eventOnlyEngine.show({ session, screen }), undefined, "the diagnostic pill is one-shot")
+
+  const contributions = []
+  let historyStoreLookups = 0
+  plugin.setup({
+    stores: { settings: store },
+    t: (key) => key,
+    log: { write: (...args) => logged.push(args) },
+    servers: { list: () => [], get: () => undefined },
+    sessions: { current: () => session, list: () => [session] },
+    layout: { side: { opened: () => false, toggle() {} }, open() {} },
+    main: () => ({ read: async () => JSON.stringify({ status: "stored", items: [] }), append: async () => JSON.stringify({ status: "stored", items: [] }), clear: async () => JSON.stringify({ status: "stored", items: [] }) }),
+    add: (registry, item) => contributions.push({ registry, item: typeof item === "function" ? item() : item }),
+  })
+  const panelContribution = contributions.find((item) => item.registry === gui.Panel)
+  assert.ok(panelContribution, "the plugin contributes a right-side history panel")
+  assert.strictEqual(panelContribution.item.region, "side")
+  assert.strictEqual(panelContribution.item.width, undefined, "the panel does not force a fixed width")
+  const sidebarView = panelContribution.item.render({ session, screen })
+  assert.ok(sidebarView, "the side panel renders the persisted per-session suggestions")
+  panelContribution.item.render({ session, screen })
+  const menuContribution = contributions.find((item) => item.registry === gui.MenuItem)
+  assert.ok(menuContribution, "the panel has a session-panel launcher")
+
+  const fs = require("node:fs/promises")
+  const path = require("node:path")
+  const os = require("node:os")
+  const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "predictions-history-"))
+  assert.deepStrictEqual(
+    historyIdentity({ key: "server-from-key\nsession-from-key", id: "session-from-key", directory: projectDir }),
+    { serverID: "server-from-key", sessionID: "session-from-key" },
+    "session keys provide the server identity without accepting a project path",
+  )
+  try {
+    const diskSessions = new Map()
+    const disk = createDiskHistoryStore(fs, path, undefined, async (serverID, sessionID) => {
+      const session = diskSessions.get(`${serverID}\n${sessionID}`)
+      return session && { id: sessionID, directory: session.directory }
+    })
+    const diskSession = { id: "session-a", server: { id: "sidecar" }, directory: projectDir }
+    diskSessions.set("sidecar\nsession-a", diskSession)
+    for (let index = 0; index < 23; index += 1) {
+      const result = JSON.parse(await disk.append(JSON.stringify({
+        ...JSON.parse(historyPayload(diskSession)),
+        item: { text: `item-${index}`, messageID: `message-${index}`, createdAt: "now" },
+      })))
+      assert.strictEqual(result.status, "stored")
+    }
+    const loaded = JSON.parse(await disk.read(historyPayload(diskSession)))
+    assert.strictEqual(loaded.items.length, 20, "disk history retains only the newest 20 records")
+    assert.strictEqual(loaded.items[0].text, "item-3")
+    const historyDirectory = path.join(projectDir, ".opencode", "predictions-history")
+    const historyFiles = await fs.readdir(historyDirectory)
+    assert.strictEqual(historyFiles.length, 1, "one hashed file is written for the session")
+    const historyStat = await fs.stat(path.join(historyDirectory, historyFiles[0]))
+    assert.strictEqual(historyStat.mode & 0o077, 0, "history files are not accessible to group or other users")
+    if (process.platform !== "win32") {
+      const digest = require("node:crypto").createHash("sha256").update("sidecar\0session-a").digest("hex")
+      const historyFile = path.join(historyDirectory, `${digest}.json`)
+      await fs.chmod(historyFile, 0o644)
+      try {
+        assert.strictEqual(JSON.parse(await disk.read(historyPayload(diskSession))).status, "failed", "permissive existing files are rejected")
+        assert.strictEqual(JSON.parse(await disk.clear(historyPayload(diskSession))).status, "failed", "clear rejects permissive files")
+      } finally {
+        await fs.chmod(historyFile, 0o600)
+      }
+    }
+    const other = { ...diskSession, id: "session-b" }
+    diskSessions.set("sidecar\nsession-b", other)
+    assert.deepStrictEqual(JSON.parse(await disk.read(historyPayload(other))).items, [], "disk history is isolated by session")
+    assert.strictEqual(JSON.parse(await disk.read(JSON.stringify({ serverID: "sidecar", sessionID: "unknown" }))).status, "failed")
+    assert.strictEqual(JSON.parse(await disk.clear(historyPayload(diskSession))).status, "stored")
+    assert.deepStrictEqual(JSON.parse(await disk.read(historyPayload(diskSession))).items, [])
+    const invalid = await disk.append(JSON.stringify({
+      ...JSON.parse(historyPayload(diskSession)),
+      item: { text: "x".repeat(241), messageID: "oversized", createdAt: "now" },
+    }))
+    assert.strictEqual(JSON.parse(invalid).status, "failed", "invalid oversized records are rejected")
+    const forgedPath = JSON.parse(historyPayload(diskSession))
+    forgedPath.projectDir = os.tmpdir()
+    assert.strictEqual(JSON.parse(await disk.append(JSON.stringify({
+      ...forgedPath,
+      item: { text: "forged", messageID: "forged", createdAt: "now" },
+    }))).status, "failed", "renderer-supplied project paths are rejected")
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), "predictions-outside-"))
+    try {
+      const symlinkProject = path.join(projectDir, "symlink-project")
+      await fs.mkdir(symlinkProject)
+      await fs.symlink(outsideDir, path.join(symlinkProject, ".opencode"))
+      const symlinkSession = { id: "symlink-session", server: { id: "sidecar" }, directory: symlinkProject }
+      diskSessions.set("sidecar\nsymlink-session", symlinkSession)
+      assert.strictEqual(JSON.parse(await disk.append(JSON.stringify({
+        ...JSON.parse(historyPayload(symlinkSession)),
+        item: { text: "symlink", messageID: "symlink", createdAt: "now" },
+      }))).status, "failed", "symlinked project storage directories are rejected")
+      assert.deepStrictEqual(await fs.readdir(outsideDir), [], "a rejected symlink does not create outside files")
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true })
+    }
+  } finally {
+    await fs.rm(projectDir, { recursive: true, force: true })
+  }
 
   console.log("OK opencode-predictions")
 })().catch((error) => {
