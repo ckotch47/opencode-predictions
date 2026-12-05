@@ -12,9 +12,14 @@ class Node {
     this.value = ""
     this.checked = false
     this.disabled = false
+    this.parent = undefined
   }
   append(...nodes) {
-    for (const node of nodes) if (node !== undefined && node !== null) this.children.push(node)
+    for (const node of nodes) {
+      if (node === undefined || node === null) continue
+      this.children.push(node)
+      node.parent = this
+    }
   }
   replaceChildren(...nodes) {
     this.children = []
@@ -27,14 +32,40 @@ class Node {
   setAttribute(name, value) {
     this.attrs[name] = value
   }
+  remove() {
+    if (!this.parent) return
+    const index = this.parent.children.indexOf(this)
+    if (index >= 0) this.parent.children.splice(index, 1)
+  }
+  contains(node) {
+    let current = node
+    while (current) {
+      if (current === this) return true
+      current = current.parent
+    }
+    return false
+  }
+  getBoundingClientRect() {
+    return { top: 40, bottom: 70, left: 100, right: 400, width: 300, height: 30 }
+  }
+  focus() {}
 }
-global.document = {
+
+const document = {
   createElement: (tag) => new Node(tag),
   createTextNode: (text) => ({ tagName: "#text", textContent: String(text), children: [] }),
   body: new Node("body"),
-  addEventListener() {},
-  removeEventListener() {},
+  listeners: {},
+  addEventListener(type, handler) {
+    if (!this.listeners[type]) this.listeners[type] = []
+    this.listeners[type].push(handler)
+  },
+  removeEventListener(type, handler) {
+    this.listeners[type] = (this.listeners[type] || []).filter((item) => item !== handler)
+  },
 }
+global.document = document
+global.window = { innerWidth: 1200 }
 
 const gui = {
   Plugin: { define: (definition) => definition },
@@ -63,13 +94,38 @@ const plugin = require("../gui-experimental.cjs")
 const messages = plugin.i18n.ru
 const t = (key) => messages[key] || key
 
+const textOf = (node) => {
+  if (!node || typeof node === "string") return String(node || "")
+  return `${node.textContent || ""}${(node.children || []).map(textOf).join("")}`
+}
+const walk = (node, visit) => {
+  visit(node)
+  for (const child of node && node.children ? node.children : []) {
+    if (child && child.children) walk(child, visit)
+  }
+}
+const clickable = (root, text) => {
+  let found
+  walk(root, (node) => {
+    if (node.listeners && node.listeners.click && textOf(node).includes(text)) found = node
+  })
+  return found
+}
+const input = (root, placeholder) => {
+  let found
+  walk(root, (node) => {
+    if (node.tagName === "input" && node.attrs.placeholder === placeholder) found = node
+  })
+  return found
+}
+
 const models = [
   { id: "flash", providerID: "deepseek", name: "Flash", type: "chat", enabled: true },
   { id: "haiku", providerID: "anthropic", name: "Haiku", type: "chat", enabled: true },
 ]
 const server = {
   builtin: true,
-  client: { model: { list: async () => ({ data: models }) } },
+  client: { model: { list: async () => ({ data: models }) }, provider: { list: async () => ({ data: [] }) } },
 }
 const ctx = {
   t,
@@ -92,25 +148,49 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const page = plugin.__test.renderSettings(ctx, store)
   assert.strictEqual(page.kind, "layout")
   const rows = page.props.children.props.children
-  assert.strictEqual(rows.length, 2)
-  const toggle = rows[0].props.children
-  const select = rows[1].props.children
+  assert.strictEqual(rows.length, 3)
 
+  const toggle = rows[0].props.children
   assert.strictEqual(toggle.checked, true)
   toggle.checked = false
   for (const handler of toggle.listeners.change) handler()
   assert.strictEqual(store.value.enabled, false)
   toggle.checked = true
   for (const handler of toggle.listeners.change) handler()
-  assert.strictEqual(store.value.enabled, true)
+
+  const providerRoot = rows[1].props.children
+  const modelRoot = rows[2].props.children
+  const providerTrigger = providerRoot.children[0]
+  const modelTrigger = modelRoot.children[0]
 
   await sleep(20)
-  const labels = select.children.map((option) => option.textContent)
-  assert.ok(labels.includes("Как модель сессии"), `session model option is missing: ${labels}`)
-  assert.ok(labels.some((label) => label.includes("Flash")), `model option is missing: ${labels}`)
+  assert.ok(textOf(providerRoot).includes("Как модель сессии"), `the provider list is missing: ${textOf(providerRoot)}`)
+  assert.strictEqual(modelTrigger.disabled, true, "the model select starts disabled")
 
-  select.value = "deepseek/flash"
-  for (const handler of select.listeners.change) handler()
+  for (const handler of providerTrigger.listeners.click) handler()
+  const providerMenu = document.body.children[document.body.children.length - 1]
+  const providerSearch = input(providerMenu, "Поиск провайдера")
+  assert.ok(providerSearch, "the provider search input is missing")
+  providerSearch.value = "deep"
+  for (const handler of providerSearch.listeners.input || []) handler()
+  for (const handler of providerSearch.listeners.input || []) handler()
+  const providerOption = clickable(providerMenu, "deepseek")
+  assert.ok(providerOption, `the filtered provider is missing: ${textOf(providerMenu)}`)
+  for (const handler of providerOption.listeners.click) handler()
+
+  assert.ok(!document.body.children.includes(providerMenu), "the provider menu must close after selection")
+  assert.strictEqual(modelTrigger.disabled, false, "the model select enables after a provider")
+
+  for (const handler of modelTrigger.listeners.click) handler()
+  const modelMenu = document.body.children[document.body.children.length - 1]
+  const modelSearch = input(modelMenu, "Поиск модели")
+  assert.ok(modelSearch, "the model search input is missing")
+  modelSearch.value = "fla"
+  for (const handler of modelSearch.listeners.input || []) handler()
+  const modelOption = clickable(modelMenu, "Flash")
+  assert.ok(modelOption, `the filtered model is missing: ${textOf(modelMenu)}`)
+  for (const handler of modelOption.listeners.click) handler()
+
   assert.strictEqual(store.value.model, "deepseek/flash")
 
   console.log("OK opencode-predictions settings")

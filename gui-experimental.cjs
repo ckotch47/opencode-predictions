@@ -32,13 +32,21 @@ const i18n = {
     "settings.section": "Composer predictions",
     "settings.enabled.title": "Show predictions",
     "settings.enabled.description": "Generate one suggested next message when an answer finishes.",
-    "settings.model.title": "Prediction model",
-    "settings.model.description":
-      "Leave it on the session model or pick a cheaper model. Predictions use the last messages of the current session.",
-    "settings.model.session": "Same as the session model",
+    "settings.provider.title": "Provider",
+    "settings.provider.description": "Pick the provider first. Use the session model or choose a cheaper provider.",
+    "settings.provider.placeholder": "Choose a provider",
+    "settings.provider.search": "Search providers",
+    "settings.provider.session": "Same as the session model",
+    "settings.provider.sessionDetail": "Use the model selected in the session",
+    "settings.model.title": "Model",
+    "settings.model.description": "Search and pick a model of the selected provider.",
+    "settings.model.placeholder": "Choose a model",
+    "settings.model.search": "Search models",
+    "settings.model.selectProvider": "Choose a provider first",
     "settings.model.loading": "Loading models…",
     "settings.model.error": "Could not load the model list",
     "settings.model.empty": "No chat models",
+    "settings.model.none": "No models found",
     "command.title": "Open prediction settings",
     "command.description": "Choose whether and with which model to suggest the next message",
   },
@@ -50,13 +58,21 @@ const i18n = {
     "settings.section": "Предсказания в композере",
     "settings.enabled.title": "Показывать подсказки",
     "settings.enabled.description": "Генерировать одно следующее сообщение, когда ответ завершён.",
-    "settings.model.title": "Модель для подсказок",
-    "settings.model.description":
-      "Оставьте модель сессии или выберите более дешёвую. Для подсказки используются последние сообщения текущей сессии.",
-    "settings.model.session": "Как модель сессии",
+    "settings.provider.title": "Провайдер",
+    "settings.provider.description": "Сначала выберите провайдера. Можно оставить модель сессии или выбрать дешевле.",
+    "settings.provider.placeholder": "Выберите провайдера",
+    "settings.provider.search": "Поиск провайдера",
+    "settings.provider.session": "Как модель сессии",
+    "settings.provider.sessionDetail": "Использовать модель, выбранную в сессии",
+    "settings.model.title": "Модель",
+    "settings.model.description": "Найдите и выберите модель выбранного провайдера.",
+    "settings.model.placeholder": "Выберите модель",
+    "settings.model.search": "Поиск модели",
+    "settings.model.selectProvider": "Сначала выберите провайдера",
     "settings.model.loading": "Загружаю модели…",
     "settings.model.error": "Не удалось загрузить список моделей",
     "settings.model.empty": "Нет chat-моделей",
+    "settings.model.none": "Ничего не найдено",
     "command.title": "Открыть настройки предсказаний",
     "command.description": "Включить подсказки и выбрать модель",
   },
@@ -138,9 +154,185 @@ function settingsValue(store) {
 
 /* ---------------------------------------------------------------- settings */
 
+function splitModel(value) {
+  const text = String(value || "")
+  const index = text.indexOf("/")
+  if (index <= 0) return { provider: "", id: "" }
+  return { provider: text.slice(0, index), id: text.slice(index + 1) }
+}
+
+/** A button that opens a searchable option list in a fixed popover. */
+function createSearchSelect(ctx, options) {
+  let items = options.items || []
+  let value = options.value || ""
+  let disabled = Boolean(options.disabled)
+  let placeholder = options.placeholder || ""
+  let menu
+  let closeOutside
+
+  const label = el("span", {
+    class: "min-w-0 flex-1 truncate text-[12px] text-v2-text-text-base",
+    text: placeholder,
+  })
+  const trigger = el(
+    "button",
+    {
+      type: "button",
+      class:
+        "flex h-7 w-full items-center gap-1 rounded-[6px] border border-v2-border-border-base px-2 text-left hover:bg-v2-overlay-simple-overlay-hover",
+      title: placeholder,
+    },
+    label,
+    el("span", { class: "shrink-0 text-[10px] text-v2-text-text-faint", text: "▾" }),
+  )
+  trigger.disabled = disabled
+  if (disabled) trigger.style.opacity = "0.5"
+
+  const root = el("div", { style: "position: relative; min-width: 220px; max-width: 320px;" }, trigger)
+
+  const setLabel = () => {
+    const selected = items.find((item) => item.value === value)
+    label.textContent = selected ? selected.label : placeholder
+  }
+
+  const close = () => {
+    if (!menu) return
+    if (closeOutside) {
+      document.removeEventListener("mousedown", closeOutside)
+      document.removeEventListener("keydown", closeOutside)
+      closeOutside = undefined
+    }
+    menu.remove()
+    menu = undefined
+  }
+
+  const renderList = (list, query) => {
+    list.replaceChildren()
+    const needle = String(query || "").trim().toLowerCase()
+    const visible = items.filter((item) => {
+      if (!needle) return true
+      return `${item.label} ${item.detail || ""}`.toLowerCase().includes(needle)
+    })
+    if (!visible.length) {
+      list.append(el("div", { style: "padding: 6px 8px; font-size: 11px; color: var(--v2-text-text-faint);", text: ctx.t("settings.model.none") }))
+      return
+    }
+    for (const item of visible) {
+      const selected = item.value === value
+      const row = el(
+        "button",
+        {
+          type: "button",
+          style: `display: flex; width: 100%; align-items: center; gap: 8px; padding: 5px 8px; text-align: left; border: 0; background: ${
+            selected ? "var(--v2-overlay-simple-overlay-hover)" : "transparent"
+          }; color: var(--v2-text-text-base); cursor: pointer;`,
+          onclick: () => {
+            value = item.value
+            setLabel()
+            close()
+            if (options.onChange) options.onChange(value)
+          },
+        },
+        el("span", { style: "min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;", text: item.label }),
+        item.detail
+          ? el("span", { style: "flex-shrink: 0; font-size: 10px; color: var(--v2-text-text-faint);", text: item.detail })
+          : undefined,
+      )
+      list.append(row)
+    }
+  }
+
+  const open = () => {
+    if (disabled) return
+    if (menu) {
+      close()
+      return
+    }
+    const search = el("input", {
+      type: "text",
+      placeholder: options.searchPlaceholder || "",
+      style:
+        "width: 100%; box-sizing: border-box; height: 28px; border: 1px solid var(--v2-border-border-base); border-radius: 5px; background: var(--v2-background-bg-base); color: var(--v2-text-text-base); font-size: 12px; padding: 0 7px; outline: none;",
+    })
+    const list = el("div", { style: "max-height: 260px; overflow-y: auto; padding: 4px;" })
+    renderList(list, "")
+    search.addEventListener("input", () => renderList(list, search.value))
+    search.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close()
+    })
+    menu = el(
+      "div",
+      {
+        style:
+          "position: fixed; z-index: 90; box-sizing: border-box; padding: 6px; border: 1px solid var(--v2-border-border-base); border-radius: 6px; background: var(--v2-background-bg-base); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);",
+      },
+      search,
+      list,
+    )
+    document.body.append(menu)
+    const rect = trigger.getBoundingClientRect()
+    const width = 300
+    menu.style.width = `${width}px`
+    menu.style.left = `${Math.max(8, Math.min(rect.left, (window.innerWidth || width) - width - 8))}px`
+    menu.style.top = `${Math.round(rect.bottom + 4)}px`
+    search.focus()
+
+    closeOutside = (event) => {
+      if (event && event.type === "keydown") {
+        if (event.key === "Escape") close()
+        return
+      }
+      const target = event && event.target
+      if (target && (menu === target || (menu && menu.contains && menu.contains(target)))) return
+      if (target && trigger.contains && trigger.contains(target)) return
+      close()
+    }
+    document.addEventListener("mousedown", closeOutside)
+    document.addEventListener("keydown", closeOutside)
+  }
+
+  trigger.addEventListener("click", open)
+
+  const api = {
+    root,
+    open,
+    close,
+    setItems(next, nextValue) {
+      items = next || []
+      if (nextValue !== undefined) value = nextValue
+      setLabel()
+      if (menu) {
+        // Rebuild through the input's current query would need the node; close is simplest.
+        close()
+      }
+    },
+    setValue(next) {
+      value = next || ""
+      setLabel()
+    },
+    setPlaceholder(next) {
+      placeholder = next || ""
+      trigger.title = placeholder
+      setLabel()
+    },
+    setDisabled(next) {
+      disabled = Boolean(next)
+      trigger.disabled = disabled
+      trigger.style.opacity = disabled ? "0.5" : ""
+      if (disabled) close()
+    },
+  }
+  setLabel()
+  return api
+}
+
 function renderSettings(ctx, store) {
   const t = ctx.t
   const current = settingsValue(store)
+  const initial = splitModel(current.model)
+  let selectedProvider = initial.provider
+  let modelId = initial.id
+  let models = []
 
   const toggle = el("input", { type: "checkbox" })
   toggle.checked = Boolean(current.enabled)
@@ -148,19 +340,49 @@ function renderSettings(ctx, store) {
     store.set({ ...settingsValue(store), enabled: Boolean(toggle.checked) })
   })
 
-  const select = el(
-    "select",
-    {
-      style:
-        "min-width: 220px; max-width: 320px; height: 28px; border-radius: 6px; border: 1px solid var(--v2-border-border-base); background: var(--v2-background-bg-base); color: var(--v2-text-text-base); font-size: 12px; padding: 0 6px;",
+  const providerSelect = createSearchSelect(ctx, {
+    placeholder: t("settings.provider.placeholder"),
+    searchPlaceholder: t("settings.provider.search"),
+    value: selectedProvider,
+    items: [{ value: "", label: t("settings.provider.session"), detail: t("settings.provider.sessionDetail") }],
+    onChange: (value) => {
+      selectedProvider = value
+      if (selectedProvider === "") {
+        modelId = ""
+        store.set({ ...settingsValue(store), model: "" })
+      } else if (modelId && !models.some((model) => model.providerID === selectedProvider && model.id === modelId)) {
+        modelId = ""
+        store.set({ ...settingsValue(store), model: "" })
+      }
+      updateModels()
     },
-  )
-  select.disabled = true
-  select.append(el("option", { value: "", text: t("settings.model.loading") }))
-  select.value = current.model || ""
-  select.addEventListener("change", () => {
-    store.set({ ...settingsValue(store), model: select.value })
   })
+
+  const modelSelect = createSearchSelect(ctx, {
+    placeholder: t("settings.model.selectProvider"),
+    searchPlaceholder: t("settings.model.search"),
+    value: modelId,
+    items: [],
+    disabled: true,
+    onChange: (value) => {
+      modelId = value
+      store.set({
+        ...settingsValue(store),
+        model: selectedProvider && modelId ? `${selectedProvider}/${modelId}` : "",
+      })
+    },
+  })
+
+  const updateModels = () => {
+    const filtered = selectedProvider
+      ? models
+          .filter((model) => model.providerID === selectedProvider)
+          .map((model) => ({ value: model.id, label: model.name || model.id, detail: model.id }))
+      : []
+    modelSelect.setPlaceholder(selectedProvider ? t("settings.model.placeholder") : t("settings.model.selectProvider"))
+    modelSelect.setItems(filtered, modelId)
+    modelSelect.setDisabled(!selectedProvider)
+  }
 
   const server =
     ctx.servers
@@ -172,29 +394,39 @@ function renderSettings(ctx, store) {
 
   void (async () => {
     if (!client || !client.model) {
-      select.replaceChildren(el("option", { value: "", text: t("settings.model.error") }))
+      providerSelect.setItems([{ value: "", label: t("settings.model.error") }], "")
       return
     }
     try {
-      const response = await client.model.list({})
-      const models = ((response && response.data) || []).filter(
+      const [modelsResponse, providersResponse] = await Promise.all([
+        client.model.list({}),
+        client.provider && client.provider.list ? client.provider.list({}).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+      ])
+      models = ((modelsResponse && modelsResponse.data) || []).filter(
         (model) => model && model.enabled !== false && (!model.type || model.type === "chat"),
       )
-      const options = [el("option", { value: "", text: t("settings.model.session") })]
+      const names = new Map(((providersResponse && providersResponse.data) || []).map((provider) => [provider.id, provider.name || provider.id]))
+      const providers = []
+      const seen = new Set()
       for (const model of models) {
-        options.push(
-          el("option", {
-            value: `${model.providerID}/${model.id}`,
-            text: `${model.name || model.id} · ${model.providerID}`,
-          }),
-        )
+        if (seen.has(model.providerID)) continue
+        seen.add(model.providerID)
+        providers.push({
+          value: model.providerID,
+          label: names.get(model.providerID) || model.providerID,
+          detail: model.providerID,
+        })
       }
-      if (!models.length) options.push(el("option", { value: "", text: t("settings.model.empty") }))
-      select.replaceChildren(...options)
-      select.value = current.model || ""
-      select.disabled = false
+      if (selectedProvider && !seen.has(selectedProvider)) {
+        providers.push({ value: selectedProvider, label: selectedProvider, detail: selectedProvider })
+      }
+      providerSelect.setItems(
+        [{ value: "", label: t("settings.provider.session"), detail: t("settings.provider.sessionDetail") }, ...providers],
+        selectedProvider,
+      )
+      updateModels()
     } catch {
-      select.replaceChildren(el("option", { value: "", text: t("settings.model.error") }))
+      providerSelect.setItems([{ value: "", label: t("settings.model.error") }], "")
     }
   })()
 
@@ -206,10 +438,16 @@ function renderSettings(ctx, store) {
       children: toggle,
     }),
     ctx.ui.SettingsRow({
+      id: "prediction.provider",
+      title: t("settings.provider.title"),
+      description: t("settings.provider.description"),
+      children: providerSelect.root,
+    }),
+    ctx.ui.SettingsRow({
       id: "prediction.model",
       title: t("settings.model.title"),
       description: t("settings.model.description"),
-      children: select,
+      children: modelSelect.root,
     }),
   ]
 
@@ -360,6 +598,7 @@ module.exports = Plugin.define({
       icon: "prompt",
       entries: [
         { id: "prediction.enabled", title: ctx.t("settings.enabled.title"), description: ctx.t("settings.enabled.description") },
+        { id: "prediction.provider", title: ctx.t("settings.provider.title"), description: ctx.t("settings.provider.description") },
         { id: "prediction.model", title: ctx.t("settings.model.title"), description: ctx.t("settings.model.description") },
       ],
       render: () => renderSettings(ctx, store),
@@ -383,4 +622,4 @@ module.exports = Plugin.define({
 
 module.exports.default = module.exports
 module.exports.__esModule = true
-module.exports.__test = { buildPrompt, parseSuggestion, chooseModel, createEngine, renderSettings }
+module.exports.__test = { buildPrompt, parseSuggestion, chooseModel, createEngine, createSearchSelect, renderSettings }
