@@ -134,6 +134,7 @@ const ctx = {
     SettingsLayout: (props) => ({ kind: "layout", props }),
     SettingsSection: (props) => ({ kind: "section", props }),
     SettingsRow: (props) => ({ kind: "row", props }),
+    Switch: (props) => ({ kind: "switch", props }),
   },
 }
 const store = {
@@ -151,12 +152,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   assert.strictEqual(rows.length, 3)
 
   const toggle = rows[0].props.children
-  assert.strictEqual(toggle.checked, true)
-  toggle.checked = false
-  for (const handler of toggle.listeners.change) handler()
+  assert.strictEqual(toggle.kind, "switch")
+  toggle.props.onChange(false)
   assert.strictEqual(store.value.enabled, false)
-  toggle.checked = true
-  for (const handler of toggle.listeners.change) handler()
+  toggle.props.onChange(true)
+  assert.strictEqual(store.value.enabled, true)
 
   const providerRoot = rows[1].props.children
   const modelRoot = rows[2].props.children

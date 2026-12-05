@@ -334,10 +334,15 @@ function renderSettings(ctx, store) {
   let modelId = initial.id
   let models = []
 
-  const toggle = el("input", { type: "checkbox" })
-  toggle.checked = Boolean(current.enabled)
-  toggle.addEventListener("change", () => {
-    store.set({ ...settingsValue(store), enabled: Boolean(toggle.checked) })
+  const toggle = ctx.ui.Switch({
+    get checked() {
+      return Boolean(settingsValue(store).enabled)
+    },
+    onChange: (checked) => {
+      store.set({ ...settingsValue(store), enabled: Boolean(checked) })
+    },
+    label: t("settings.enabled.title"),
+    hideLabel: true,
   })
 
   const providerSelect = createSearchSelect(ctx, {
