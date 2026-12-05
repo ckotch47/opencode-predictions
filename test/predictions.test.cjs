@@ -53,6 +53,10 @@ assert.deepStrictEqual(chooseModel("deepseek/flash", { model: { providerID: "x",
   id: "flash",
 })
 assert.deepStrictEqual(chooseModel("", { model: { providerID: "x", id: "y" } }), { providerID: "x", id: "y" })
+assert.deepStrictEqual(chooseModel("", { model: { providerID: "x", id: "y", variant: "default" } }), {
+  providerID: "x",
+  id: "y",
+})
 assert.strictEqual(chooseModel("", {}), undefined)
 
 ;(async () => {

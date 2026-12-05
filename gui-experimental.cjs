@@ -144,7 +144,9 @@ function chooseModel(value, info) {
     const index = value.indexOf("/")
     return { providerID: value.slice(0, index), id: value.slice(index + 1) }
   }
-  if (info && info.model) return info.model
+  if (info && info.model && info.model.providerID && info.model.id) {
+    return { providerID: info.model.providerID, id: info.model.id }
+  }
   return undefined
 }
 
@@ -495,7 +497,8 @@ function createEngine(ctx, store) {
     if (!model) return
     const result = await client.experimental.generate.text({ prompt: buildPrompt(messages), model })
     if (tokenFor(key) !== token) return
-    const text = parseSuggestion(result && result.text)
+    const payload = result && result.data && typeof result.data.text === "string" ? result.data : result
+    const text = parseSuggestion(payload && payload.text)
     if (!text) return
     suggestions.set(key, { text, messageID: lastAssistant.id })
     bumpVersion()
@@ -520,9 +523,15 @@ function createEngine(ctx, store) {
     const sessionID = event && event.data && event.data.sessionID
     if (!sessionID) return
     const key = `${server.id}\n${sessionID}`
-    if (event.type === "session.status" && event.data.status && event.data.status.type === "busy") {
-      invalidate(key)
-      return
+    if (event.type === "session.status" && event.data.status) {
+      if (event.data.status.type === "busy") {
+        invalidate(key)
+        return
+      }
+      if (event.data.status.type === "idle") {
+        onIdle(server, sessionID)
+        return
+      }
     }
     if (event.type === "session.idle") onIdle(server, sessionID)
   }
