@@ -1,0 +1,20 @@
+{
+  "name": "opencode-predictions",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Composer predictions for OpenCode Desktop: a suggested next message after each answer",
+  "keywords": ["opencode", "opencode-plugin", "predictions", "composer", "suggestions"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ckotch47/opencode-predictions.git"
+  },
+  "exports": {
+    "./gui-experimental": "./gui-experimental.cjs"
+  },
+  "scripts": {
+    "test": "node test/predictions.test.cjs && node test/settings.test.cjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
