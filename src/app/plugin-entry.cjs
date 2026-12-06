@@ -20,8 +20,8 @@ module.exports = Plugin.define({
   stores: {
     settings: {
       scope: "global",
-      schema: Schema.Struct({ enabled: Schema.Boolean, model: Schema.String }),
-      initial: { enabled: true, model: "" },
+      schema: Schema.Struct({ enabled: Schema.Boolean, model: Schema.String, contextMessages: Schema.Number }),
+      initial: { enabled: true, model: "", contextMessages: 10 },
     },
     usage: {
       scope: "global",
@@ -224,6 +224,7 @@ module.exports = Plugin.define({
         { id: "prediction.enabled", title: ctx.t("settings.enabled.title"), description: ctx.t("settings.enabled.description") },
         { id: "prediction.provider", title: ctx.t("settings.provider.title"), description: ctx.t("settings.provider.description") },
         { id: "prediction.model", title: ctx.t("settings.model.title"), description: ctx.t("settings.model.description") },
+        { id: "prediction.context", title: ctx.t("settings.context.title"), description: ctx.t("settings.context.description") },
         { id: "prediction.usage", title: ctx.t("usage.title"), description: ctx.t("usage.settingsDescription") },
       ],
       render: () => renderSettings(ctx, store, diagnostics, usageStore),

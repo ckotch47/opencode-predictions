@@ -180,7 +180,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   }), usageStore)
   assert.strictEqual(page.kind, "layout")
   const rows = page.props.children.props.children
-  assert.strictEqual(rows.length, 5)
+  assert.strictEqual(rows.length, 6)
 
   const toggle = rows[0].props.children
   assert.strictEqual(toggle.kind, "switch")
@@ -191,12 +191,17 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
   const providerRoot = rows[1].props.children
   const modelRoot = rows[2].props.children
-  assert.strictEqual(rows[3].props.id, "prediction.usage")
-  assert.strictEqual(rows[3].props.title, "Статистика")
-  assert.ok(textOf(rows[3].props.children).includes("4"), "the settings page shows the overall Predictions request count")
-  assert.ok(textOf(rows[3].props.children).includes("~152"), "the settings page labels approximate token usage")
-  assert.ok(textOf(rows[3].props.children).includes("Сегодня"), "the settings page includes the day/week selector")
-  assert.ok(textOf(rows[4].props.children).includes("receiving events"), "the diagnostics row remains available after usage")
+  assert.strictEqual(rows[4].props.id, "prediction.usage")
+  assert.strictEqual(rows[4].props.title, "Статистика")
+  assert.ok(textOf(rows[4].props.children).includes("4"), "the settings page shows the overall Predictions request count")
+  assert.ok(textOf(rows[4].props.children).includes("~152"), "the settings page labels approximate token usage")
+  assert.ok(textOf(rows[4].props.children).includes("Сегодня"), "the settings page includes the day/week selector")
+  assert.strictEqual(rows[3].props.id, "prediction.context")
+  const contextInput = rows[3].props.children
+  assert.strictEqual(contextInput.attrs.value, "10", "the default context is ten messages")
+  contextInput.listeners.change[0]({ currentTarget: { value: "500" } })
+  assert.strictEqual(store.value.contextMessages, 50, "context setting is clamped to the safe maximum")
+  assert.ok(textOf(rows[5].props.children).includes("receiving events"), "the diagnostics row remains available after usage")
   const providerTrigger = providerRoot.children[0]
   const modelTrigger = modelRoot.children[0]
 

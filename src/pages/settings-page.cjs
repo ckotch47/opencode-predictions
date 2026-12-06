@@ -3,6 +3,7 @@ const { el } = require("../shared/dom.cjs")
 const { settingsValue } = require("../features/history/history-state.cjs")
 const { createSearchSelect } = require("../widgets/search-select.cjs")
 const { renderUsageSummary } = require("./usage-summary.cjs")
+const { CONTEXT_MESSAGES, MAX_CONTEXT_MESSAGES } = require("../shared/constants.cjs")
 
 function splitModel(value) {
   const text = String(value || "")
@@ -14,6 +15,17 @@ function splitModel(value) {
 function renderSettings(ctx, store, diagnostics = () => ({}), usageStore) {
   const t = ctx.t
   const current = settingsValue(store)
+  const contextCount = el("input", {
+    type: "number", min: "1", max: String(MAX_CONTEXT_MESSAGES), step: "1",
+    value: String(current.contextMessages),
+    "aria-label": t("settings.context.title"),
+    onchange: (event) => {
+      const parsed = Number(event.currentTarget.value)
+      const bounded = Math.max(1, Math.min(MAX_CONTEXT_MESSAGES, Math.floor(parsed) || CONTEXT_MESSAGES))
+      event.currentTarget.value = String(bounded)
+      store.set({ ...settingsValue(store), contextMessages: bounded })
+    },
+  })
   const initial = splitModel(current.model)
   let selectedProvider = initial.provider
   let modelId = initial.id
@@ -146,6 +158,12 @@ function renderSettings(ctx, store, diagnostics = () => ({}), usageStore) {
       title: t("settings.model.title"),
       description: t("settings.model.description"),
       children: modelSelect.root,
+    }),
+    ctx.ui.SettingsRow({
+      id: "prediction.context",
+      title: t("settings.context.title"),
+      description: t("settings.context.description"),
+      children: contextCount,
     }),
     ctx.ui.SettingsRow({
       id: "prediction.usage",

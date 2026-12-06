@@ -1,7 +1,14 @@
 const { Schema } = require("effect")
+const { CONTEXT_MESSAGES, MAX_CONTEXT_MESSAGES } = require("../../shared/constants.cjs")
 
 function settingsValue(store) {
-  return store && store.value ? store.value : { enabled: true, model: "" }
+  const value = store && store.value ? store.value : {}
+  const requested = Number(value.contextMessages)
+  return {
+    enabled: value.enabled !== false,
+    model: typeof value.model === "string" ? value.model : "",
+    contextMessages: Math.max(1, Math.min(MAX_CONTEXT_MESSAGES, Math.floor(requested) || CONTEXT_MESSAGES)),
+  }
 }
 
 const HISTORY_LIMIT = 20

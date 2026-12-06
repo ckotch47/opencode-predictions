@@ -184,6 +184,9 @@ const messages = [
   },
 ]
 const prompt = buildPrompt(messages)
+assert.ok(buildPrompt(messages, 1).includes("Плагин проверен"))
+assert.ok(!buildPrompt(messages, 1).includes("Проверь плагин"), "configured message count bounds prompt history")
+assert.ok(buildPrompt(messages, 1000).includes("Проверь плагин"), "oversized values remain safely capped")
 assert.ok(prompt.includes("app-generated request"))
 assert.ok(prompt.includes("Проверь плагин"))
 assert.ok(prompt.includes("Плагин проверен"))
@@ -300,11 +303,19 @@ assert.strictEqual(failedReport.state, "history save failed", "write failures ar
 
 ;(async () => {
   let generateCalls = 0
+  let generatedPrompt
   const inserted = []
   const logged = []
   let focused = 0
   const session = { id: "ses", key: "sidecar\nses" }
   let assistantID = "msg-2"
+  let messageListRequest
+  const recentMessages = Array.from({ length: 20 }, (_, index) => {
+    const ordinal = 20 - index
+    return ordinal === 20
+      ? { type: "assistant", id: assistantID, content: [{ type: "text", text: "Самый новый ответ" }] }
+      : { type: ordinal % 2 ? "user" : "assistant", id: `msg-${ordinal}`, text: `Сообщение-${ordinal}`, content: [{ type: "text", text: `Ответ-${ordinal}` }] }
+  })
   const screen = {
     composer: {
       text: () => "",
@@ -319,23 +330,22 @@ assert.strictEqual(failedReport.state, "history save failed", "write failures ar
       get: async () => ({ id: "ses", model: { providerID: "deepseek", id: "flash" } }),
     },
     message: {
-      list: async () => ({
-        data: [
-          { type: "assistant", id: assistantID, content: [{ type: "text", text: "Готово." }, { type: "tool", name: "edit" }] },
-          { type: "user", id: "msg-1", text: "Сделай правку." },
-        ],
-      }),
+      list: async (request) => {
+        messageListRequest = request
+        return { data: [{ ...recentMessages[0], id: assistantID }, ...recentMessages.slice(1)] }
+      },
     },
     experimental: {
       generate: {
-        text: async () => {
+        text: async ({ prompt: value }) => {
           generateCalls += 1
+          generatedPrompt = value
           return { text: "Добавь тест" }
         },
       },
     },
   }
-  const store = { value: { enabled: true, model: "" }, set(next) { store.value = next } }
+  const store = { value: { enabled: true, model: "", contextMessages: 20 }, set(next) { store.value = next } }
   const generatedHistory = makeHistoryStore()
   const ctx = {
     t: (key) => key,
@@ -363,6 +373,11 @@ assert.strictEqual(failedReport.state, "history save failed", "write failures ar
   engine.onEvent(server, { type: "session.idle", properties: { sessionID: "ses" } })
   await new Promise((resolve) => setTimeout(resolve, 40))
   assert.strictEqual(generateCalls, 1, "the suggestion is generated once")
+  assert.strictEqual(messageListRequest.limit, 20, "message API fetches the configured context window")
+  assert.ok(generatedPrompt.includes("Сообщение-1"), "the oldest selected context message reaches the model")
+  assert.ok(generatedPrompt.includes("Самый новый ответ"), "the newest selected context message reaches the model")
+  assert.ok(generatedPrompt.indexOf("Сообщение-1") < generatedPrompt.indexOf("Ответ-2"), "descending API results are reversed into chronology")
+  assert.ok(usageStore.value.days.length)
   assert.strictEqual(historyFor(generatedHistory).length, 1, "generated suggestions are persisted")
   assert.strictEqual(historyUpdates[0].status, "stored", "generated suggestions publish a successful history update")
   assert.strictEqual(summarizeUsage(usageStore.value.days, "day").requests, 1, "a model call is recorded as a request")

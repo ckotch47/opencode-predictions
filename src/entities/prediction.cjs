@@ -1,4 +1,4 @@
-const { MAX_SUGGESTION, CONTEXT_CHARS, CONTEXT_MESSAGES, INSTRUCTION } = require("../shared/constants.cjs")
+const { MAX_SUGGESTION, CONTEXT_CHARS, CONTEXT_MESSAGES, MAX_CONTEXT_MESSAGES, INSTRUCTION } = require("../shared/constants.cjs")
 const { trim } = require("../shared/dom.cjs")
 
 function parseSuggestion(raw) {
@@ -14,9 +14,10 @@ function parseSuggestion(raw) {
   return text.slice(0, MAX_SUGGESTION)
 }
 
-function buildPrompt(messages) {
+function buildPrompt(messages, requestedCount = CONTEXT_MESSAGES) {
+  const count = Math.max(1, Math.min(MAX_CONTEXT_MESSAGES, Math.floor(Number(requestedCount) || CONTEXT_MESSAGES)))
   const parts = []
-  for (const message of messages.slice(-CONTEXT_MESSAGES)) {
+  for (const message of messages.slice(-count)) {
     if (message.type === "user" && message.text) {
       parts.push(`User: ${trim(message.text, 1800)}`)
       continue

@@ -55,7 +55,8 @@ function createEngine(ctx, store, report = () => {}, options = {}) {
       return
     }
     const info = await client.session.get({ sessionID: session.id })
-    const answer = await client.message.list({ sessionID: session.id, limit: 16, order: "desc" })
+    const contextMessages = current().contextMessages
+    const answer = await client.message.list({ sessionID: session.id, limit: contextMessages, order: "desc" })
     const messages = (answer && answer.data ? answer.data : []).slice().reverse()
     const lastAssistant = [...messages].reverse().find((message) => message.type === "assistant")
     if (!lastAssistant) {
@@ -78,7 +79,7 @@ function createEngine(ctx, store, report = () => {}, options = {}) {
       log("warn", "generation skipped", { reason: "no model selected", sessionID: session.id })
       return
     }
-    const prompt = buildPrompt(messages)
+    const prompt = buildPrompt(messages, contextMessages)
     const usageDate = recordRequest(options.usageStore, prompt)
     const result = await client.experimental.generate.text({ prompt, model })
     const payload = result && result.data && typeof result.data.text === "string" ? result.data : result
