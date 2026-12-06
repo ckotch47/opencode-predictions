@@ -46,6 +46,13 @@ git clone https://github.com/ckotch47/opencode-predictions.git \
 
 ## Разработка
 
+Исходники используют небольшое FSD-Lite разделение в `src/`: `app/` отвечает
+за wiring плагина, `entities/` — за prediction и disk-history логику,
+`features/` — за состояние истории и lifecycle предсказаний, `pages/` — за
+панель истории и настройки, `widgets/` — за searchable select, `shared/` — за
+общие UI helpers и текст. `gui-experimental.cjs` — собранный GUI bundle,
+включающий локальные модули для загрузчика Desktop.
+
 ```bash
 npm test
 ```

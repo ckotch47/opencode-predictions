@@ -32,6 +32,18 @@ class Node {
   setAttribute(name, value) {
     this.attrs[name] = value
   }
+  getAttribute(name) {
+    return this.attrs[name]
+  }
+  removeAttribute(name) {
+    delete this.attrs[name]
+  }
+  click() {
+    for (const handler of this.listeners.click || []) handler({ target: this, type: "click" })
+  }
+  focus() {
+    document.activeElement = this
+  }
   remove() {
     if (!this.parent) return
     const index = this.parent.children.indexOf(this)
@@ -48,7 +60,6 @@ class Node {
   getBoundingClientRect() {
     return { top: 40, bottom: 70, left: 100, right: 400, width: 300, height: 30 }
   }
-  focus() {}
 }
 
 const document = {
@@ -73,10 +84,12 @@ const gui = {
   SettingsPage: { kind: "settings-page" },
   Command: { kind: "command" },
 }
+const cleanups = []
 const effect = {
   Schema: {
     String: { kind: "string" },
     Boolean: { kind: "boolean" },
+    Number: { kind: "number" },
     Struct: (fields) => ({ kind: "struct", fields }),
     Array: (item) => ({ kind: "array", item }),
   },
@@ -87,7 +100,7 @@ const solid = {
     return [() => current, (next) => (current = typeof next === "function" ? next(current) : next)]
   },
   createEffect: (fn) => fn(),
-  onCleanup: () => {},
+  onCleanup: (fn) => cleanups.push(fn),
 }
 const loads = Module._load
 Module._load = function (request, parent, isMain) {
@@ -97,9 +110,11 @@ Module._load = function (request, parent, isMain) {
   return loads.call(this, request, parent, isMain)
 }
 
-const plugin = require("../gui-experimental.cjs")
+const pluginBundle = require("../gui-experimental.cjs")
+const plugin = pluginBundle.default || pluginBundle
 const messages = plugin.i18n.ru
 const t = (key) => messages[key] || key
+const { dateKey } = plugin.__test
 
 const textOf = (node) => {
   if (!node || typeof node === "string") return String(node || "")
@@ -150,6 +165,9 @@ const store = {
     store.value = next
   },
 }
+const usageStore = {
+  value: { days: [{ date: dateKey(new Date()), requests: 4, inputTokens: 120, outputTokens: 32 }] },
+}
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 ;(async () => {
@@ -159,10 +177,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     streams: { sidecar: { state: "receiving events", eventCount: 1 } },
     lastEvent: { type: "session.idle" },
     lastDecision: { state: "accepted" },
-  }))
+  }), usageStore)
   assert.strictEqual(page.kind, "layout")
   const rows = page.props.children.props.children
-  assert.strictEqual(rows.length, 4)
+  assert.strictEqual(rows.length, 5)
 
   const toggle = rows[0].props.children
   assert.strictEqual(toggle.kind, "switch")
@@ -173,39 +191,85 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
   const providerRoot = rows[1].props.children
   const modelRoot = rows[2].props.children
-  assert.ok(textOf(rows[3].props.children).includes("receiving events"), "the diagnostics row must show live state")
+  assert.strictEqual(rows[3].props.id, "prediction.usage")
+  assert.strictEqual(rows[3].props.title, "Статистика")
+  assert.ok(textOf(rows[3].props.children).includes("4"), "the settings page shows the overall Predictions request count")
+  assert.ok(textOf(rows[3].props.children).includes("~152"), "the settings page labels approximate token usage")
+  assert.ok(textOf(rows[3].props.children).includes("Сегодня"), "the settings page includes the day/week selector")
+  assert.ok(textOf(rows[4].props.children).includes("receiving events"), "the diagnostics row remains available after usage")
   const providerTrigger = providerRoot.children[0]
   const modelTrigger = modelRoot.children[0]
 
   await sleep(20)
   assert.ok(textOf(providerRoot).includes("Как модель сессии"), `the provider list is missing: ${textOf(providerRoot)}`)
   assert.strictEqual(modelTrigger.disabled, true, "the model select starts disabled")
+  assert.strictEqual(providerTrigger.attrs["aria-haspopup"], "listbox")
+  assert.match(providerTrigger.className, /gap-2/)
+  assert.match(providerTrigger.className, /focus-visible:outline-v2-border-border-focus/)
 
   for (const handler of providerTrigger.listeners.click) handler()
   const providerMenu = document.body.children[document.body.children.length - 1]
   const providerSearch = input(providerMenu, "Поиск провайдера")
   assert.ok(providerSearch, "the provider search input is missing")
+  assert.strictEqual(providerSearch.attrs.role, "combobox")
+  assert.strictEqual(providerSearch.attrs["aria-controls"], providerMenu.children[1].id)
   providerSearch.value = "deep"
   for (const handler of providerSearch.listeners.input || []) handler()
   for (const handler of providerSearch.listeners.input || []) handler()
   const providerOption = clickable(providerMenu, "deepseek")
   assert.ok(providerOption, `the filtered provider is missing: ${textOf(providerMenu)}`)
-  for (const handler of providerOption.listeners.click) handler()
+  assert.strictEqual(providerOption.attrs.role, "option")
+  assert.match(providerOption.className, /rounded-\[6px\]/)
+  assert.match(providerOption.className, /focus-visible:outline-v2-border-border-focus/)
+  assert.match(providerSearch.style.cssText, /border-radius: 6px/)
+  for (const handler of providerSearch.listeners.focus || []) handler()
+  assert.strictEqual(providerSearch.style.outline, "2px solid var(--v2-border-border-focus)")
+  for (const handler of providerSearch.listeners.blur || []) handler()
+  assert.strictEqual(providerSearch.style.outline, "")
+  providerSearch.listeners.keydown[0]({ key: "ArrowDown", preventDefault() {} })
+  assert.strictEqual(providerSearch.attrs["aria-activedescendant"], providerOption.id)
+  providerSearch.listeners.keydown[0]({ key: "Enter", preventDefault() {} })
 
   assert.ok(!document.body.children.includes(providerMenu), "the provider menu must close after selection")
+  assert.strictEqual(document.listeners.mousedown.length, 0, "selection removes outside listeners")
+  assert.strictEqual(document.activeElement, providerTrigger, "selection restores focus to its trigger")
   assert.strictEqual(modelTrigger.disabled, false, "the model select enables after a provider")
 
   for (const handler of modelTrigger.listeners.click) handler()
   const modelMenu = document.body.children[document.body.children.length - 1]
   const modelSearch = input(modelMenu, "Поиск модели")
   assert.ok(modelSearch, "the model search input is missing")
-  modelSearch.value = "fla"
-  for (const handler of modelSearch.listeners.input || []) handler()
-  const modelOption = clickable(modelMenu, "Flash")
-  assert.ok(modelOption, `the filtered model is missing: ${textOf(modelMenu)}`)
+  assert.notStrictEqual(providerMenu.children[1].id, modelMenu.children[1].id, "each select instance has a unique listbox id")
+  modelSearch.listeners.keydown[0]({ key: "Tab", preventDefault() {} })
+  assert.ok(!document.body.children.includes(modelMenu), "Tab closes the popup without trapping focus")
+  assert.strictEqual(document.listeners.mousedown.length, 0, "Tab removes document listeners")
+  for (const handler of modelTrigger.listeners.click) handler()
+  const escapeMenu = document.body.children[document.body.children.length - 1]
+  const escapeSearch = input(escapeMenu, "Поиск модели")
+  assert.ok(escapeSearch)
+  escapeSearch.value = "fla"
+  for (const handler of escapeSearch.listeners.input || []) handler()
+  escapeSearch.listeners.keydown[0]({ key: "Escape", preventDefault() {} })
+  assert.ok(!document.body.children.includes(escapeMenu), "Escape closes the model menu")
+  assert.strictEqual(document.listeners.keydown.length, 0, "Escape removes document listeners")
+  assert.strictEqual(document.activeElement, modelTrigger, "Escape restores focus to its trigger")
+  for (const handler of modelTrigger.listeners.click) handler()
+  const reopenedMenu = document.body.children[document.body.children.length - 1]
+  const reopenedSearch = input(reopenedMenu, "Поиск модели")
+  reopenedSearch.value = "fla"
+  for (const handler of reopenedSearch.listeners.input || []) handler()
+  const modelOption = clickable(reopenedMenu, "Flash")
+  assert.ok(modelOption, `the filtered model is missing: ${textOf(reopenedMenu)}`)
   for (const handler of modelOption.listeners.click) handler()
 
   assert.strictEqual(store.value.model, "deepseek/flash")
+  providerTrigger.click()
+  assert.strictEqual(document.listeners.mousedown.length, 1)
+  cleanups.pop()()
+  assert.strictEqual(document.listeners.mousedown.length, 0, "settings cleanup removes the open menu listeners")
+  assert.strictEqual(document.listeners.keydown.length, 0, "settings cleanup removes keyboard listeners")
+  assert.ok(!document.body.children.some((node) => node.tagName === "div" && node.children.some((child) => child.tagName === "input")),
+    "settings cleanup removes its open menu")
 
   console.log("OK opencode-predictions settings")
 })().catch((error) => {

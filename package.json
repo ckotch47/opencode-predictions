@@ -3,7 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "description": "Composer predictions for OpenCode Desktop: a suggested next message after each answer",
-  "keywords": ["opencode", "opencode-plugin", "predictions", "composer", "suggestions"],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "predictions",
+    "composer",
+    "suggestions"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ckotch47/opencode-predictions.git"
@@ -12,7 +18,14 @@
     "./gui-experimental": "./gui-experimental.cjs"
   },
   "scripts": {
-    "test": "node test/predictions.test.cjs && node test/settings.test.cjs"
+    "build": "vite build",
+    "test": "npm run build && node test/predictions.test.cjs && node test/settings.test.cjs"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.4.5",
+    "solid-js": "1.9.17",
+    "vite": "6.4.6",
+    "vite-plugin-solid": "2.11.10"
   },
   "engines": {
     "node": ">=18"

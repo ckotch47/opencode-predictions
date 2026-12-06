@@ -28,6 +28,7 @@ const effect = {
   Schema: {
     String: { kind: "string" },
     Boolean: { kind: "boolean" },
+    Number: { kind: "number" },
     Struct: (fields) => ({ kind: "struct", fields }),
     Array: (item) => ({ kind: "array", item }),
   },
@@ -80,7 +81,11 @@ Module._load = function (request, parent, isMain) {
   return loads.call(this, request, parent, isMain)
 }
 
-const plugin = require("../gui-experimental.cjs")
+const pluginBundle = require("../gui-experimental.cjs")
+const plugin = pluginBundle.default || pluginBundle
+assert.strictEqual(plugin.default, plugin, "the compatibility entry preserves the default export")
+assert.strictEqual(plugin.__esModule, true, "the compatibility entry preserves the ES module marker")
+assert.ok(plugin.__test, "the compatibility entry forwards the test surface")
 const {
   buildPrompt,
   parseSuggestion,
@@ -99,7 +104,69 @@ const {
   registerHistoryPersistence,
   renderHistoryPanel,
   createEngine,
+  dateKey,
+  estimateTokens,
+  recordRequest,
+  recordResponse,
+  summarizeUsage,
+  weekStartKey,
 } = plugin.__test
+
+const sunday = new Date(2026, 2, 8, 12)
+const usageDays = [
+  { date: "2026-03-01", requests: 9, inputTokens: 90, outputTokens: 90 },
+  { date: "2026-03-02", requests: 2, inputTokens: 20, outputTokens: 8 },
+  { date: "2026-03-08", requests: 1, inputTokens: 12, outputTokens: 4 },
+  { date: "2026-03-09", requests: 7, inputTokens: 70, outputTokens: 70 },
+]
+assert.strictEqual(dateKey(sunday), "2026-03-08")
+assert.strictEqual(weekStartKey(sunday), "2026-03-02", "week starts on Monday in local time")
+assert.strictEqual(estimateTokens("12345"), 2, "token totals are explicitly an approximate chars-per-four estimate")
+assert.deepStrictEqual(summarizeUsage(usageDays, "day", sunday), {
+  requests: 1,
+  inputTokens: 12,
+  outputTokens: 4,
+  totalTokens: 16,
+})
+assert.deepStrictEqual(summarizeUsage(usageDays, "week", sunday), {
+  requests: 3,
+  inputTokens: 32,
+  outputTokens: 12,
+  totalTokens: 44,
+}, "weekly summaries include Monday through the current local day only")
+const usageStoreForTest = {
+  value: { days: [] },
+  update(mutate) {
+    const draft = structuredClone(this.value)
+    mutate(draft)
+    this.value = draft
+  },
+}
+const usageDate = recordRequest(usageStoreForTest, "12345678", sunday)
+recordResponse(usageStoreForTest, usageDate, "abcd", sunday)
+assert.deepStrictEqual(usageStoreForTest.value.days, [{
+  date: "2026-03-08",
+  requests: 1,
+  inputTokens: 2,
+  outputTokens: 1,
+}], "request and response estimates are stored in the local daily bucket")
+const retentionStore = {
+  value: {
+    days: [
+      { date: "2026-02-28", requests: 1, inputTokens: 1, outputTokens: 1 },
+      { date: "2026-03-01", requests: 1, inputTokens: 1, outputTokens: 1 },
+    ],
+  },
+  update(mutate) {
+    const draft = structuredClone(this.value)
+    mutate(draft)
+    this.value = draft
+  },
+}
+recordRequest(retentionStore, "", sunday)
+assert.deepStrictEqual(retentionStore.value.days.map((day) => day.date), ["2026-03-01", "2026-03-08"], "the store keeps the current day plus the prior seven days")
+assert.doesNotThrow(() => recordRequest({ update() { throw new Error("storage unavailable") } }, "prompt", sunday), "usage storage failures must not break predictions")
+assert.strictEqual(plugin.stores.usage.scope, "global", "usage aggregates persist across sessions and windows")
 
 assert.strictEqual(parseSuggestion('  "Сделай diff"\n'), "Сделай diff")
 assert.strictEqual(parseSuggestion("null"), "")
@@ -200,14 +267,14 @@ const panel = renderHistoryPanel(
     screen: { composer: { insert: (text) => panelInserted.push(text), focus: () => panelInserted.push("focus") } },
   },
 )
-assert.strictEqual(panel.children.length, 21, "the panel shows a header and all 20 saved suggestions")
-assert.ok(panel.children[1].children[0].textContent === "suggestion-22", "the newest suggestion appears first")
-panel.children[1].children[1].listeners.click()
+assert.strictEqual(panel.children.length, 22, "the panel shows a header, usage summary, and all 20 saved suggestions")
+assert.ok(panel.children[2].children[0].textContent === "suggestion-22", "the newest suggestion appears first")
+panel.children[2].children[1].listeners.click()
 assert.deepStrictEqual(panelInserted, ["suggestion-22 ", "focus"], "the panel can insert a full saved suggestion")
 saveHistory(durableHistory, { text: "new event suggestion", messageID: "new-event", createdAt: "later" })
 panelEvents.emit("suggestion.history.updated", { sessionKey: "sidecar\nses", status: "stored", count: 20 })
-assert.strictEqual(panel.children[1].textContent, "panel.saved", "an internal history event refreshes the panel status")
-assert.strictEqual(panel.children[2].children[0].textContent, "new event suggestion", "an internal history event refreshes the list")
+assert.strictEqual(panel.children[2].textContent, "panel.saved", "an internal history event refreshes the panel status")
+assert.strictEqual(panel.children[3].children[0].textContent, "new event suggestion", "an internal history event refreshes the list")
 panel.children[0].children[1].listeners.click()
 assert.deepStrictEqual(historyFor(durableHistory), [], "clear history removes the current session's suggestions")
 const failedEvents = createInternalEventBus()
@@ -282,7 +349,15 @@ assert.strictEqual(failedReport.state, "history save failed", "write failures ar
   events.on("suggestion.history.updated", (outcome) => historyUpdates.push(outcome))
   registerHistoryPersistence(events, () => generatedHistory, () => {}, (...args) => logged.push(args))
   const engineReports = []
-  const engine = createEngine(ctx, store, (value) => engineReports.push(value), { historyStoreFor: () => generatedHistory, events })
+  const usageStore = {
+    value: { days: [] },
+    update(mutate) {
+      const draft = structuredClone(this.value)
+      mutate(draft)
+      this.value = draft
+    },
+  }
+  const engine = createEngine(ctx, store, (value) => engineReports.push(value), { historyStoreFor: () => generatedHistory, events, usageStore })
   const server = { id: "sidecar", client }
 
   engine.onEvent(server, { type: "session.idle", properties: { sessionID: "ses" } })
@@ -290,6 +365,9 @@ assert.strictEqual(failedReport.state, "history save failed", "write failures ar
   assert.strictEqual(generateCalls, 1, "the suggestion is generated once")
   assert.strictEqual(historyFor(generatedHistory).length, 1, "generated suggestions are persisted")
   assert.strictEqual(historyUpdates[0].status, "stored", "generated suggestions publish a successful history update")
+  assert.strictEqual(summarizeUsage(usageStore.value.days, "day").requests, 1, "a model call is recorded as a request")
+  assert.ok(summarizeUsage(usageStore.value.days, "day").inputTokens > 0, "the submitted prompt contributes estimated input tokens")
+  assert.strictEqual(summarizeUsage(usageStore.value.days, "day").outputTokens, estimateTokens("Добавь тест"), "returned text contributes estimated output tokens")
   assert.ok(!JSON.stringify(logged).includes("Добавь тест"), "history diagnostics must not log suggestion text")
 
   const view = engine.show({ session, screen })
@@ -347,8 +425,9 @@ assert.strictEqual(failedReport.state, "history save failed", "write failures ar
 
   const contributions = []
   let historyStoreLookups = 0
+  const appUsageStore = { value: { days: usageStore.value.days }, update(mutate) { mutate(this.value) } }
   plugin.setup({
-    stores: { settings: store },
+    stores: { settings: store, usage: appUsageStore },
     t: (key) => key,
     log: { write: (...args) => logged.push(args) },
     servers: { list: () => [], get: () => undefined },
@@ -363,6 +442,14 @@ assert.strictEqual(failedReport.state, "history save failed", "write failures ar
   assert.strictEqual(panelContribution.item.width, undefined, "the panel does not force a fixed width")
   const sidebarView = panelContribution.item.render({ session, screen })
   assert.ok(sidebarView, "the side panel renders the persisted per-session suggestions")
+  const usageSection = sidebarView.children[1]
+  assert.ok(usageSection, "the panel shows prediction usage before history")
+  const periodGroup = usageSection.children[0].children[1]
+  assert.strictEqual(periodGroup.attrs.role, "group")
+  assert.strictEqual(periodGroup.children[0].attrs["aria-pressed"], "true", "daily usage is selected initially")
+  periodGroup.children[1].listeners.click()
+  const updatedPeriodGroup = sidebarView.children[1].children[0].children[1]
+  assert.strictEqual(updatedPeriodGroup.children[1].attrs["aria-pressed"], "true", "the weekly toggle updates the selected period")
   panelContribution.item.render({ session, screen })
   const menuContribution = contributions.find((item) => item.registry === gui.MenuItem)
   assert.ok(menuContribution, "the panel has a session-panel launcher")
